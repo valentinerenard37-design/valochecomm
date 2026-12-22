@@ -268,6 +268,9 @@ nav button:focus-visible{outline:3px solid var(--lilac);outline-offset:2px}
 .pill.pr-moyenne{background:var(--butter)}
 .pill.pr-basse{background:var(--mint)}
 .pill.who-valentine{background:linear-gradient(135deg,var(--lilac),#DCD0FA)}
+.cloud-alert{display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:linear-gradient(135deg,#FFE9E0,#FFD9CC);border-radius:22px;padding:14px 18px;margin:0 0 22px;box-shadow:var(--clay-soft);font-size:13.5px;font-weight:700;color:var(--ink);line-height:1.6}
+.cloud-alert .ca-btns{display:flex;gap:8px;flex-wrap:wrap}
+@media print{.cloud-alert{display:none!important}}
 .pill.who-bastien{background:linear-gradient(135deg,var(--peach),#FFD9CC)}
 .pill a,a.pill{text-decoration:none;color:var(--ink)}
 .empty-msg{text-align:center;color:var(--muted);font-weight:700;padding:24px;font-size:14px}
@@ -679,6 +682,19 @@ input:focus,select:focus,textarea:focus{outline:3px solid var(--lilac)}
       <input type="file" id="importFile" accept=".json" hidden onchange="importData(event)">
     </div>
   </header>
+
+  <!-- Alerte permanente quand le cloud ne répond pas (remplace le petit message qui disparaissait) -->
+  <div class="cloud-alert" id="cloudAlert" role="alert" style="display:none">
+    <div class="ca-txt">
+      <b>☁️ Cloud injoignable</b> — tout ce que tu fais est enregistré <b>uniquement sur cet appareil</b>.
+      <span id="cloudAlertWhy"></span><br>
+      <span id="cloudAlertExport"></span>
+    </div>
+    <div class="ca-btns">
+      <button class="btn small" onclick="exportData()">⬇️ Exporter une sauvegarde</button>
+      <button class="btn small" onclick="openSafe(); cloudDiagnose();">🔍 Comprendre le problème</button>
+    </div>
+  </div>
 
   <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:26px">
     <div class="page-title fredoka" id="pageTitle"></div>
@@ -3170,6 +3186,8 @@ function exportData(){
   a.href = URL.createObjectURL(blob);
   a.download = 'studio-edito-sauvegarde-' + new Date().toISOString().slice(0,10) + '.json';
   a.click();
+  lsSet('studioEditoLastExport', new Date().toISOString());
+  if(typeof renderCloudAlert === 'function') renderCloudAlert();
   toast('Sauvegarde téléchargée ⬇️');
 }
 function mergeData(d){
@@ -5209,6 +5227,24 @@ function setCloudStatus(ok, msg){
   const base = el.textContent.replace(/ · ☁️.*$/, '');
   el.textContent = base + (ok ? ' · ☁️' : ' · ☁️✕');
   el.title = (el.title||'').split(' | ')[0] + ' | Cloud : ' + (ok ? 'synchronisé' : msg);
+  renderCloudAlert(ok, msg);
+}
+/* Bandeau qui reste affiché tant que le cloud ne répond pas, avec la date de la dernière sauvegarde en fichier */
+let cloudAlertState = null;
+function renderCloudAlert(ok, msg){
+  if(ok !== undefined) cloudAlertState = {ok, msg};
+  const box = document.getElementById('cloudAlert');
+  if(!box || !cloudAlertState) return;
+  box.style.display = cloudAlertState.ok ? 'none' : 'flex';
+  if(cloudAlertState.ok) return;
+  document.getElementById('cloudAlertWhy').textContent = cloudAlertState.msg ? '(' + cloudAlertState.msg + ')' : '';
+  const last = lsGet('studioEditoLastExport');
+  let txt = 'Aucune sauvegarde en fichier faite depuis cet appareil : clique sur « Exporter une sauvegarde » et garde le fichier.';
+  if(last){
+    const days = Math.floor((Date.now() - new Date(last).getTime()) / 86400000);
+    txt = 'Dernière sauvegarde en fichier : ' + (days <= 0 ? "aujourd'hui" : days === 1 ? 'hier' : 'il y a ' + days + ' jours') + (days >= 7 ? ' — refais-en une.' : '.');
+  }
+  document.getElementById('cloudAlertExport').textContent = txt;
 }
 
 /* ☁️ Le cloud ne reçoit que le TEXTE (publis, tâches, idées, agenda, devis…), sans visuels ni PDF.
@@ -5382,13 +5418,13 @@ document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState 
 window.addEventListener('pagehide', flushNow);
 window.addEventListener('beforeunload', flushNow);
 
-/* ================== AJOUT UNIQUE : CALENDRIER DES VIDÉOS (15/12/2026 → 03/01/2027) ==================
-   Ajoute UNE SEULE FOIS les publications programmées par Bastien dans le planning.
-   - une publi par plateforme, l'heure est dans le titre et dans les notes ;
-   - rien n'est ajouté en double (même date + même plateforme + même vidéo déjà saisie = on passe) ;
-   - une fois fait, c'est noté dans les données (data._seeds) : supprimer une de ces publis ne la fait pas revenir.
+/* ================== AJOUT UNIQUE : CALENDRIER DES VIDÉOS ==================
+   Ajoute UNE SEULE FOIS dans le planning le calendrier des vidéos de Bastien :
+     - lot 1 : du 15/12/2026 au 03/01/2027 (déjà programmé, une publi par plateforme, heure dans le titre) ;
+     - lot 2 : janvier 2027 (prévu, pas encore programmé : plateforme et heure à compléter).
+   Rien n'est ajouté en double (même date + même vidéo déjà saisie = on passe).
+   Chaque lot est noté dans les données (data._seeds) une fois ajouté : supprimer une de ces publis ne la fait pas revenir.
    Ce bloc peut être retiré du code plus tard sans rien casser. */
-const SEED_VIDEOS_KEY = 'videos-2026-12';
 const SEED_VIDEOS = [
   /* [date, type, sujet, plateforme, heure] */
   ['2026-12-15','Film','Tours','youtube',''],
@@ -5415,34 +5451,62 @@ const SEED_VIDEOS = [
   ['2027-01-03','Film','Bourges','youtube','9 h'],
   ['2027-01-03','Film','Bourges','facebook','12 h']
 ];
+const SEED_VIDEOS_JAN = [
+  /* [date, type, titre court, description pour les notes] */
+  ['2027-01-04','Film','Blois · calcul d\'un prêt','Film sur le calcul d\'un prêt à Blois.'],
+  ['2027-01-06','Film','Bourges · calcul d\'un prêt','Film sur le calcul d\'un prêt à Bourges.'],
+  ['2027-01-08','Film','Châteauroux · calcul d\'un prêt','Film sur le calcul d\'un prêt à Châteauroux.'],
+  ['2027-01-11','Short','Blois · calcul d\'un prêt','Short du film sur le calcul d\'un prêt à Blois.'],
+  ['2027-01-13','Short','Bourges · calcul d\'un prêt','Short du film sur le calcul d\'un prêt à Bourges.'],
+  ['2027-01-15','Short','Châteauroux · calcul d\'un prêt','Short du film sur le calcul d\'un prêt à Châteauroux.'],
+  ['2027-01-18','Film','CASDEN','Film sur le prêt CASDEN.'],
+  ['2027-01-20','Short','CASDEN','Short du film sur le prêt CASDEN.'],
+  ['2027-01-22','Film','Apport','Film sur l\'apport.'],
+  ['2027-01-25','Short','Apport','Short du film sur l\'apport.'],
+  ['2027-01-27','Film','Délai accord → offre','Film sur le délai entre l\'accord de principe et l\'offre de prêt.'],
+  ['2027-01-29','Short','Délai accord → offre','Short du film sur le délai entre l\'accord de principe et l\'offre de prêt.']
+];
 function seedVideosOnce(){
   if(!data._seeds || typeof data._seeds !== 'object' || Array.isArray(data._seeds)) data._seeds = {};
-  if(data._seeds[SEED_VIDEOS_KEY]) return 0;
   const low = s => (s||'').toLowerCase();
   const tag = data.tags.find(t=>low(t.name).trim()==='vidéo') || null;
   const today = new Date().toISOString().slice(0,10);
-  let added = 0;
-  SEED_VIDEOS.forEach((v, i)=>{
-    const [date, kind, subject, platform, hour] = v;
-    const id = 'seedvid2612-' + String(i+1).padStart(2,'0');
-    const key = low(subject).split(' ')[0];
-    const already = data.posts.some(p=>p.id===id ||
-      (p.date===date && platArr(p).includes(platform) && low(p.title).includes(low(kind)) && low(p.title).includes(key)));
-    if(already) return;
-    let notes = hour ? 'Heure de publication : ' + hour + '.' : '';
-    if(kind==='Film' && subject==='Tours') notes += (notes ? '\n' : '') + 'Film dans Albus : https://albus-corpus.kamak.ai/aeconomia/#carte=video-tours';
-    data.posts.push({
-      id, title: kind + ' ' + subject + (hour ? ' · ' + hour : ''), date, platform,
-      tagId: tag ? tag.id : '',
-      status: date < today ? 'publie' : 'programme',
-      notes, link: '', author: 'bastien', valid: 'valide', img: '', views: '', likes: ''
+  const same = (p, date, kind, subject) => p.date===date && low(p.title).includes(low(kind)) && low(p.title).includes(low(subject).split(' ')[0]);
+  const base = () => ({tagId: tag ? tag.id : '', link: '', author: 'bastien', img: '', views: '', likes: ''});
+  let added = 0, touched = false;
+  /* lot 1 : déjà programmé */
+  if(!data._seeds['videos-2026-12']){
+    SEED_VIDEOS.forEach((v, i)=>{
+      const [date, kind, subject, platform, hour] = v;
+      const id = 'seedvid2612-' + String(i+1).padStart(2,'0');
+      if(data.posts.some(p=>p.id===id || (same(p, date, kind, subject) && platArr(p).includes(platform)))) return;
+      let notes = hour ? 'Heure de publication : ' + hour + '.' : '';
+      if(kind==='Film' && subject==='Tours') notes += (notes ? '\n' : '') + 'Film dans Albus : https://albus-corpus.kamak.ai/aeconomia/#carte=video-tours';
+      data.posts.push(Object.assign(base(), {
+        id, title: kind + ' ' + subject + (hour ? ' · ' + hour : ''), date, platform,
+        status: date < today ? 'publie' : 'programme', notes, valid: 'valide'
+      }));
+      added++;
     });
-    added++;
-  });
-  data._seeds[SEED_VIDEOS_KEY] = new Date().toISOString();
+    data._seeds['videos-2026-12'] = new Date().toISOString(); touched = true;
+  }
+  /* lot 2 : janvier 2027, prévu mais pas encore programmé */
+  if(!data._seeds['videos-2027-01']){
+    SEED_VIDEOS_JAN.forEach((v, i)=>{
+      const [date, kind, subject, desc] = v;
+      const id = 'seedvid2701-' + String(i+1).padStart(2,'0');
+      if(data.posts.some(p=>p.id===id || same(p, date, kind, subject))) return;
+      data.posts.push(Object.assign(base(), {
+        id, title: kind + ' ' + subject, date, platform: '',
+        status: 'afaire', notes: desc + '\nPlateforme(s) et heure à compléter.', valid: ''
+      }));
+      added++;
+    });
+    data._seeds['videos-2027-01'] = new Date().toISOString(); touched = true;
+  }
   /* enregistré sur l'appareil sans changer la date de dernière modification :
      ça ne doit pas faire passer cet appareil devant une version plus récente du cloud */
-  store.set('studioEdito', data);
+  if(touched) store.set('studioEdito', data);
   return added;
 }
 
