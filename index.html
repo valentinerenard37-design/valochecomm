@@ -5510,6 +5510,81 @@ function seedVideosOnce(){
   return added;
 }
 
+/* ================== CE QUI EST PRÉVU DANS ALBUS ==================
+   À l'ouverture du studio, ce qui est prévu dans Albus (stories, films, shorts) vient se ranger dans le planning.
+   Ce calendrier reste celui de Valentine :
+     - rien d'autre n'est touché : ni ses autres publis, ni ses tâches, ni ses notes ;
+     - une publi déjà saisie ici (même jour, même réseau, même sujet) est reconnue, pas ajoutée en double ;
+     - quand une date, une heure ou un statut change dans Albus, seuls cette date, cette heure et ce statut changent ici ;
+     - ce qui est annulé dans Albus part à la corbeille, restaurable ; une publi saisie par Valentine, elle, reste en place ;
+     - une publi supprimée ici ne revient pas, et reste programmée dans Albus.
+   Rien n'est envoyé à Albus. Ce bloc peut être retiré du code plus tard sans rien casser. */
+const ALBUS_AGENDA = 'https://albus-corpus.kamak.ai/aeconomia/agenda.json';
+async function albusAgenda(){
+  /* seulement juste après la lecture du cloud : sinon un vieil appareil pourrait passer devant une version plus récente */
+  if(cloudOK() && !cloudReady) return;
+  let agenda;
+  try{
+    const res = await fetch(ALBUS_AGENDA, {cache:'no-store', credentials:'omit'});
+    if(!res.ok) return;
+    agenda = await res.json();
+  }catch(e){ return; } /* Albus injoignable : le planning reste tel quel */
+  if(!agenda || !Array.isArray(agenda.prevues) || !/^\d{4}-\d{2}-\d{2}$/.test(agenda.depuis)) return;
+
+  const STATUT = {programmee:'programme', publiee:'publie', a_reprendre:'afaire', prevue:'afaire'};
+  const vues = (data._albus && typeof data._albus === 'object' && !Array.isArray(data._albus)) ? data._albus : {}; /* id Albus → {m: dernier état vu, p: publi d'ici} */
+  const VIDES = new Set(['film','short','ville','marque','script','dans','pour','avec','votre','combien','coute','pret']);
+  const mots = t => (t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().split(/[^a-z0-9]+/).filter(w=>w.length>3 && !VIDES.has(w));
+  const genre = t => (/\b(film|short)\b/i.exec(t||'')||[''])[0].toLowerCase();
+  const fr = h => +h.slice(0,2) + ' h' + (h.slice(3)==='00' ? '' : ' ' + h.slice(3));
+  const HEURE = /\b\d{1,2} ?h(?: ?\d{2})?\b/;
+  const tagNomme = re => { const t = data.tags.find(x=>re.test((x.name||'').trim())); return t ? t.id : ''; };
+  const presentes = new Set();
+  let ajouts = 0, change = false;
+
+  for(const s of agenda.prevues){
+    if(!/^albus-[0-9a-f]{16}$/.test(s.id) || !/^\d{4}-\d{2}-\d{2}$/.test(s.jour) || !/^(\d{2}:\d{2})?$/.test(s.heure) || !STATUT[s.etat] || typeof s.titre !== 'string') continue;
+    const plats = PLAT_ORDER.filter(p=>(s.reseaux||[]).includes(p));
+    presentes.add(s.id);
+    const marque = [s.jour, s.heure, plats.join('+'), s.etat].join('|'), vue = vues[s.id];
+    if(vue && vue.m === marque) continue;
+    change = true;
+    let p = vue ? data.posts.find(x=>x.id===vue.p) : null;
+    if(!vue && s.genre !== 'story'){
+      const prises = new Set(Object.keys(vues).filter(id=>agenda.prevues.some(x=>x.id===id)).map(id=>vues[id].p)), sujet = mots(s.titre);
+      p = data.posts.find(x=>x.date===s.jour && !prises.has(x.id) && (!genre(x.title) || genre(x.title)===genre(s.titre))
+        && (!platArr(x).length || !plats.length || platArr(x).some(r=>plats.includes(r))) && mots(x.title).some(m=>sujet.includes(m)));
+    }
+    if(p){
+      p.date = s.jour;
+      if(s.etat !== 'prevue') p.status = STATUT[s.etat];
+      if(s.heure) p.title = HEURE.test(p.title) ? p.title.replace(HEURE, fr(s.heure)) : p.title + ' · ' + fr(s.heure);
+      if(plats.length && !platArr(p).length){ p.platforms = plats; p.platform = plats[0]; }
+    } else if(!vue){
+      p = {id:s.id, title: s.titre + (s.heure ? ' · ' + fr(s.heure) : ''), date:s.jour, platform:plats[0]||'', platforms:plats,
+        tagId: s.genre==='story' ? tagNomme(/^stor(y|ies)$/i) : genre(s.titre) ? tagNomme(/^vid[ée]o$/i) : '', status:STATUT[s.etat],
+        notes:'Prévu dans Albus : https://albus-corpus.kamak.ai/aeconomia/' + (s.genre==='story' ? 'stories/' : ''),
+        link:'', author: s.genre==='story' ? 'valentine' : 'bastien', valid:'', img:'', views:'', likes:''};
+      data.posts.push(p); ajouts++;
+    }
+    vues[s.id] = {m: marque, p: p ? p.id : vue.p};
+  }
+  /* annulé dans Albus. Ce qui est plus ancien que la liste d'Albus ne bouge pas. */
+  for(const id of Object.keys(vues)){
+    if(presentes.has(id) || vues[id].m.slice(0,10) <= agenda.depuis) continue;
+    const ici = vues[id].p; delete vues[id]; change = true;
+    const p = data.posts.find(x=>x.id===ici);
+    if(p && /^(albus-|seedvid)/.test(ici) && !Object.values(vues).some(v=>v.p===ici)){
+      data.trash.unshift({kind:'post', label:p.title, deletedAt:new Date().toISOString(), item:p});
+      data.posts = data.posts.filter(x=>x.id!==ici);
+    }
+  }
+  if(!change) return;
+  data._albus = vues;
+  persist(); renderAll();
+  if(ajouts) toast('📲 Planning à jour avec Albus : ' + ajouts + (ajouts > 1 ? ' publis ajoutées' : ' publi ajoutée'));
+}
+
 /* ================== DÉMARRAGE ================== */
 (async function boot(){
   await bootStorage();
@@ -5519,7 +5594,7 @@ function seedVideosOnce(){
   seedVideosOnce();
   REPORT_FIELDS.forEach(id=>{ const el = document.getElementById(id); if(el) el.addEventListener('input', reportInput); });
   initialPage();
-  cloudLoad();
+  cloudLoad().then(albusAgenda);
 })();
 </script>
 
